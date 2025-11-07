@@ -1,0 +1,60 @@
+# Kubernetes Deployment for RAG Chat App
+# This tells Kubernetes how to run your Docker container
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-chat-app
+  labels:
+    app: rag-chat
+spec:
+  replicas: 2  # Run 2 copies for high availability
+  selector:
+    matchLabels:
+      app: rag-chat
+  template:
+    metadata:
+      labels:
+        app: rag-chat
+    spec:
+      containers:
+      - name: rag-chat
+        image: ${ACR_LOGIN_SERVER}/rag-chat:${IMAGE_TAG}  # Replaced by CI/CD pipeline
+        ports:
+        - containerPort: 8004
+        env:
+        - name: APP_VERSION
+          value: "${IMAGE_TAG}"
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+        livenessProbe:  # Kubernetes restarts pod if this fails
+          httpGet:
+            path: /health
+            port: 8004
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        readinessProbe:  # Kubernetes sends traffic only when ready
+          httpGet:
+            path: /health
+            port: 8004
+          initialDelaySeconds: 5
+          periodSeconds: 5
+---
+# Kubernetes Service - Exposes your app to the internet
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-chat-service
+spec:
+  type: LoadBalancer  # Gets a public IP address
+  ports:
+  - port: 80
+    targetPort: 8004
+    protocol: TCP
+  selector:
+    app: rag-chat

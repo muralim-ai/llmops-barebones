@@ -1,0 +1,79 @@
+# CI/CD Pipeline for LLMOps Project
+# This automates: Code Change → Build → Push to ACR → Deploy to AKS
+
+name: Deploy RAG Chat App
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'app/**'
+      - 'k8s/**'
+      - '.github/workflows/**'
+
+env:
+  AZURE_RESOURCE_GROUP: rg-llmops-learn
+  AKS_CLUSTER_NAME: llmops-aks
+  ACR_NAME: llmopsacr
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    
+    steps:
+    # Step 1: Get the code
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    # Step 2: Login to Azure
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS }}
+    
+    # Step 3: Build and push Docker image to ACR
+    - name: Build and Push to ACR
+      run: |
+        # Get ACR login server
+        ACR_LOGIN_SERVER=$(az acr show -n ${{ env.ACR_NAME }} -g ${{ env.AZURE_RESOURCE_GROUP }} --query loginServer -o tsv)
+        
+        # Login to ACR
+        az acr login --name ${{ env.ACR_NAME }}
+        
+        # Build image with version tag
+        IMAGE_TAG="${{ github.sha }}"
+        docker build -t ${ACR_LOGIN_SERVER}/rag-chat:${IMAGE_TAG} ./app
+        docker build -t ${ACR_LOGIN_SERVER}/rag-chat:latest ./app
+        
+        # Push to ACR
+        docker push ${ACR_LOGIN_SERVER}/rag-chat:${IMAGE_TAG}
+        docker push ${ACR_LOGIN_SERVER}/rag-chat:latest
+        
+        # Save for next step
+        echo "ACR_LOGIN_SERVER=${ACR_LOGIN_SERVER}" >> $GITHUB_ENV
+        echo "IMAGE_TAG=${IMAGE_TAG}" >> $GITHUB_ENV
+    
+    # Step 4: Get AKS credentials
+    - name: Get AKS Credentials
+      run: |
+        az aks get-credentials \
+          --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
+          --name ${{ env.AKS_CLUSTER_NAME }} \
+          --overwrite-existing
+    
+    # Step 5: Deploy to Kubernetes
+    - name: Deploy to AKS
+      run: |
+        # Replace placeholders in deployment.yaml
+        sed -i "s|\${ACR_LOGIN_SERVER}|${{ env.ACR_LOGIN_SERVER }}|g" k8s/deployment.yaml
+        sed -i "s|\${IMAGE_TAG}|${{ env.IMAGE_TAG }}|g" k8s/deployment.yaml
+        
+        # Apply to Kubernetes
+        kubectl apply -f k8s/deployment.yaml
+        
+        # Wait for rollout
+        kubectl rollout status deployment/rag-chat-app
+        
+        # Show the service URL
+        echo "🎉 Deployment complete!"
+        kubectl get service rag-chat-service
